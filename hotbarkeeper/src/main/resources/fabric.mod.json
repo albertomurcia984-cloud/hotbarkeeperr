@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "hotbarkeeper",
+  "version": "1.0.0",
+  "name": "Hotbar Keeper",
+  "description": "Przywraca zapisany uklad paska po 2 sekundach.",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["pl.hotbarkeeper.HotbarKeeperClient"]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.9",
+    "minecraft": "~1.21.4",
+    "java": ">=21",
+    "fabric-api": "*"
+  },
+  "recommends": {
+    "sodium": "*"
+  }
+}
