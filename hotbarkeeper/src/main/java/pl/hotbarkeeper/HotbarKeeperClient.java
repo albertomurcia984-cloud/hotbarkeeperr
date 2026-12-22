@@ -14,145 +14,150 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.registry.Registries;
 import net.minecraft.screen.slot.SlotActionType;
-import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 import org.lwjgl.glfw.GLFW;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 public class HotbarKeeperClient implements ClientModInitializer {
-    private static final int DELAY_TICKS = 40;   // 2 sekundy
-    private static final int MIN_MISMATCH = 4;   // ile slotow musi byc przemieszanych
-    private static final int MAX_STEPS = 12;     // limit ruchow na jedno przywracanie
+    private static final int WINDOW_TICKS = 10; // 0.5 sekundy
+    private static final int MIN_CHANGED = 3;   // tyle slotow musi sie zmienic
     private static final Path FILE =
             FabricLoader.getInstance().getConfigDir().resolve("hotbarkeeper.txt");
 
-    private final Item[] saved = new Item[9];
-    private boolean hasLayout = false;
-    private boolean restoring = false;
-    private int steps = 0;
-    private int timer = 0;
+    /** Zapisany uklad paska (AIR = pusty slot). */
+    public static final Item[] saved = new Item[9];
+    public static boolean hasLayout = false;
 
-    private KeyBinding saveKey;
+    static {
+        Arrays.fill(saved, Items.AIR);
+    }
+
+    private final Item[] prev = new Item[9];
+    private final int[] lastChange = new int[9];
+    private int tick = 0;
+    private boolean needSync = true;
+    private KeyBinding openKey;
 
     @Override
     public void onInitializeClient() {
-        saveKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "key.hotbarkeeper.save", InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_K, "category.hotbarkeeper"));
+        openKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.hotbarkeeper.open", InputUtil.Type.KEYSYM,
+                GLFW.GLFW_KEY_H, "category.hotbarkeeper"));
 
-        loadLayout();
+        loadConfig();
         ClientTickEvents.END_CLIENT_TICK.register(this::onTick);
     }
 
     private void onTick(MinecraftClient client) {
         ClientPlayerEntity player = client.player;
         if (player == null || client.interactionManager == null) {
-            timer = 0;
-            restoring = false;
+            needSync = true;
             return;
         }
 
-        while (saveKey.wasPressed()) {
-            saveLayout(player);
+        while (openKey.wasPressed()) {
+            if (client.currentScreen == null) {
+                client.setScreen(new HotbarConfigScreen());
+            }
         }
 
-        // Pierwsze uruchomienie: zapisz aktualny pasek automatycznie
-        if (!hasLayout) {
-            saveLayout(player);
-            return;
-        }
+        if (!hasLayout) return;
 
-        // Nie ingerujemy, gdy otwarty jest jakikolwiek ekran (np. ekwipunek)
+        // Przy otwartym ekranie (np. ekwipunku) nic nie robimy
         if (client.currentScreen != null) {
-            timer = 0;
-            restoring = false;
+            needSync = true;
             return;
         }
 
-        int bad = countMismatches(player.getInventory());
+        PlayerInventory inv = player.getInventory();
+        tick++;
 
-        // Trwa przywracanie: kontynuuj az pasek bedzie caly na miejscu
-        if (restoring) {
-            if (bad == 0 || ++steps > MAX_STEPS || !restoreStep(client, player)) {
-                restoring = false;
-                timer = 0;
+        if (needSync) {
+            for (int i = 0; i < 9; i++) {
+                prev[i] = itemAt(inv, i);
+                lastChange[i] = -1000;
             }
+            needSync = false;
             return;
         }
 
-        // Za malo zmian, to nie jest przemieszanie - nic nie rob
-        if (bad < MIN_MISMATCH) {
-            timer = 0;
-            return;
-        }
-
-        if (++timer >= DELAY_TICKS) {
-            restoring = true;
-            steps = 0;
-            timer = 0;
-        }
-    }
-
-    private int countMismatches(PlayerInventory inv) {
-        int count = 0;
+        // Ile slotow zmienilo zawartosc w ostatnich 0.5 s
+        int changed = 0;
         for (int i = 0; i < 9; i++) {
-            if (saved[i] != null && !inv.getStack(i).isOf(saved[i])) {
-                count++;
+            Item now = itemAt(inv, i);
+            if (now != prev[i]) {
+                prev[i] = now;
+                lastChange[i] = tick;
+            }
+            if (tick - lastChange[i] < WINDOW_TICKS) {
+                changed++;
             }
         }
-        return count;
+
+        if (changed >= MIN_CHANGED && !matchesSaved()) {
+            restore(client, player);
+            for (int i = 0; i < 9; i++) {
+                prev[i] = itemAt(inv, i);
+                lastChange[i] = -1000;
+            }
+        }
     }
 
-    /** Jeden swap na tick, zeby nie spamowac serwera pakietami. */
-    private boolean restoreStep(MinecraftClient client, ClientPlayerEntity player) {
+    private boolean matchesSaved() {
+        for (int i = 0; i < 9; i++) {
+            if (saved[i] != Items.AIR && prev[i] != saved[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static Item itemAt(PlayerInventory inv, int slot) {
+        ItemStack s = inv.getStack(slot);
+        return s.isEmpty() ? Items.AIR : s.getItem();
+    }
+
+    /** Przywraca zapisany uklad, ruszajac tylko sloty 1-9. */
+    private void restore(MinecraftClient client, ClientPlayerEntity player) {
         PlayerInventory inv = player.getInventory();
         for (int i = 0; i < 9; i++) {
             Item want = saved[i];
-            if (want == null || inv.getStack(i).isOf(want)) continue;
+            if (want == Items.AIR || itemAt(inv, i) == want) continue;
 
-            int from = findSource(inv, want, i);
+            int from = -1;
+            for (int j = 0; j < 9; j++) {
+                if (j == i) continue;
+                Item here = itemAt(inv, j);
+                if (here == want && saved[j] != here) {
+                    from = j;
+                    break;
+                }
+            }
             if (from < 0) continue;
 
-            int slotId = from < 9 ? 36 + from : from;
             client.interactionManager.clickSlot(
-                    player.playerScreenHandler.syncId, slotId, i,
+                    player.playerScreenHandler.syncId, 36 + from, i,
                     SlotActionType.SWAP, player);
-            return true;
         }
-        return false;
     }
 
-    private int findSource(PlayerInventory inv, Item want, int targetSlot) {
-        for (int j = 9; j < 36; j++) {
-            if (inv.getStack(j).isOf(want)) return j;
-        }
-        for (int j = 0; j < 9; j++) {
-            if (j == targetSlot) continue;
-            if (saved[j] != null && inv.getStack(j).isOf(saved[j])) continue;
-            if (inv.getStack(j).isOf(want)) return j;
-        }
-        return -1;
-    }
-
-    private void saveLayout(ClientPlayerEntity player) {
-        PlayerInventory inv = player.getInventory();
+    public static void saveFromHotbar(PlayerInventory inv) {
         for (int i = 0; i < 9; i++) {
-            ItemStack s = inv.getStack(i);
-            saved[i] = s.isEmpty() ? null : s.getItem();
+            saved[i] = itemAt(inv, i);
         }
         hasLayout = true;
-        writeLayout();
-        player.sendMessage(Text.literal("Hotbar Keeper: uklad zapisany"), true);
+        writeConfig();
     }
 
-    private void writeLayout() {
+    private static void writeConfig() {
         List<String> lines = new ArrayList<>();
         for (Item it : saved) {
-            lines.add(it == null ? "-" : Registries.ITEM.getId(it).toString());
+            lines.add(it == Items.AIR ? "-" : Registries.ITEM.getId(it).toString());
         }
         try {
             Files.write(FILE, lines);
@@ -160,17 +165,22 @@ public class HotbarKeeperClient implements ClientModInitializer {
         }
     }
 
-    private void loadLayout() {
+    private void loadConfig() {
         try {
             if (!Files.exists(FILE)) return;
             List<String> lines = Files.readAllLines(FILE);
             for (int i = 0; i < 9 && i < lines.size(); i++) {
-                String l = lines.get(i).trim();
-                Identifier id = l.equals("-") ? null : Identifier.tryParse(l);
-                Item it = id == null ? null : Registries.ITEM.get(id);
-                saved[i] = (it == null || it == Items.AIR) ? null : it;
+                String line = lines.get(i).trim();
+                if (line.isEmpty() || line.equals("-")) continue;
+                // bierzemy pierwszy item z linii (zgodne ze starszym formatem)
+                Identifier id = Identifier.tryParse(line.split(",")[0].trim());
+                if (id == null) continue;
+                Item it = Registries.ITEM.get(id);
+                if (it != Items.AIR) {
+                    saved[i] = it;
+                    hasLayout = true;
+                }
             }
-            hasLayout = true;
         } catch (Exception ignored) {
         }
     }
