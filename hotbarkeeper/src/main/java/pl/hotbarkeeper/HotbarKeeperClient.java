@@ -24,12 +24,16 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class HotbarKeeperClient implements ClientModInitializer {
-    private static final int DELAY_TICKS = 40; // 2 sekundy
+    private static final int DELAY_TICKS = 40;   // 2 sekundy
+    private static final int MIN_MISMATCH = 4;   // ile slotow musi byc przemieszanych
+    private static final int MAX_STEPS = 12;     // limit ruchow na jedno przywracanie
     private static final Path FILE =
             FabricLoader.getInstance().getConfigDir().resolve("hotbarkeeper.txt");
 
     private final Item[] saved = new Item[9];
     private boolean hasLayout = false;
+    private boolean restoring = false;
+    private int steps = 0;
     private int timer = 0;
 
     private KeyBinding saveKey;
@@ -48,6 +52,7 @@ public class HotbarKeeperClient implements ClientModInitializer {
         ClientPlayerEntity player = client.player;
         if (player == null || client.interactionManager == null) {
             timer = 0;
+            restoring = false;
             return;
         }
 
@@ -64,28 +69,42 @@ public class HotbarKeeperClient implements ClientModInitializer {
         // Nie ingerujemy, gdy otwarty jest jakikolwiek ekran (np. ekwipunek)
         if (client.currentScreen != null) {
             timer = 0;
+            restoring = false;
             return;
         }
 
-        if (isLayoutOk(player.getInventory())) {
+        int bad = countMismatches(player.getInventory());
+
+        // Trwa przywracanie: kontynuuj az pasek bedzie caly na miejscu
+        if (restoring) {
+            if (bad == 0 || ++steps > MAX_STEPS || !restoreStep(client, player)) {
+                restoring = false;
+                timer = 0;
+            }
+            return;
+        }
+
+        // Za malo zmian, to nie jest przemieszanie - nic nie rob
+        if (bad < MIN_MISMATCH) {
             timer = 0;
             return;
         }
 
         if (++timer >= DELAY_TICKS) {
-            if (!restoreStep(client, player)) {
-                timer = 0;
-            }
+            restoring = true;
+            steps = 0;
+            timer = 0;
         }
     }
 
-    private boolean isLayoutOk(PlayerInventory inv) {
+    private int countMismatches(PlayerInventory inv) {
+        int count = 0;
         for (int i = 0; i < 9; i++) {
             if (saved[i] != null && !inv.getStack(i).isOf(saved[i])) {
-                return false;
+                count++;
             }
         }
-        return true;
+        return count;
     }
 
     /** Jeden swap na tick, zeby nie spamowac serwera pakietami. */
