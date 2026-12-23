@@ -169,19 +169,4 @@ public class HotbarKeeperClient implements ClientModInitializer {
         try {
             if (!Files.exists(FILE)) return;
             List<String> lines = Files.readAllLines(FILE);
-            for (int i = 0; i < 9 && i < lines.size(); i++) {
-                String line = lines.get(i).trim();
-                if (line.isEmpty() || line.equals("-")) continue;
-                // bierzemy pierwszy item z linii (zgodne ze starszym formatem)
-                Identifier id = Identifier.tryParse(line.split(",")[0].trim());
-                if (id == null) continue;
-                Item it = Registries.ITEM.get(id);
-                if (it != Items.AIR) {
-                    saved[i] = it;
-                    hasLayout = true;
-                }
-            }
-        } catch (Exception ignored) {
-        }
-    }
-}
+            for (int i = 0; i < 9 && i
